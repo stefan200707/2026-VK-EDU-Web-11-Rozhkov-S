@@ -85,7 +85,7 @@ USE_TZ = True
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'static'   # сюда collectstatic собирает файлы
 
-MEDIA_URL = '/media/'
+MEDIA_URL = '/uploads/'             # URL загрузок: nginx отдаёт /uploads/ из каталога media/
 MEDIA_ROOT = BASE_DIR / 'media'     # загруженные пользователями файлы
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

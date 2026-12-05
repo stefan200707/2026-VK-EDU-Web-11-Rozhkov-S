@@ -1,0 +1,53 @@
+This is ApacheBench, Version 2.3 <$Revision: 1923142 $>
+Copyright 1996 Adam Twiss, Zeus Technology Ltd, http://www.zeustech.net/
+Licensed to The Apache Software Foundation, http://www.apache.org/
+
+Benchmarking 127.0.0.1 (be patient)
+Completed 100 requests
+Completed 200 requests
+Completed 300 requests
+Completed 400 requests
+Completed 500 requests
+Completed 600 requests
+Completed 700 requests
+Completed 800 requests
+Completed 900 requests
+Completed 1000 requests
+Finished 1000 requests
+
+
+Server Software:        gunicorn
+Server Hostname:        127.0.0.1
+Server Port:            8000
+
+Document Path:          /
+Document Length:        19643 bytes
+
+Concurrency Level:      10
+Time taken for tests:   15.983 seconds
+Complete requests:      1000
+Failed requests:        0
+Total transferred:      20038000 bytes
+HTML transferred:       19643000 bytes
+Requests per second:    62.57 [#/sec] (mean)
+Time per request:       159.829 [ms] (mean)
+Time per request:       15.983 [ms] (mean, across all concurrent requests)
+Transfer rate:          1224.33 [Kbytes/sec] received
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    0   0.1      0       2
+Processing:    39  158  44.5    170     266
+Waiting:       39  158  44.4    170     266
+Total:         39  158  44.5    170     266
+
+Percentage of the requests served within a certain time (ms)
+  50%    170
+  66%    185
+  75%    191
+  80%    194
+  90%    206
+  95%    232
+  98%    251
+  99%    257
+ 100%    266 (longest request)

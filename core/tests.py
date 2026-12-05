@@ -2,12 +2,19 @@ import io
 import shutil
 import tempfile
 
+from datetime import timedelta
+
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from PIL import Image
 
+from questions.models import Answer, Question, Tag
+
+from . import sidebar, tasks
 from .models import Profile
 
 MEDIA_ROOT = tempfile.mkdtemp()
@@ -115,3 +122,85 @@ class ProfileTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(response.context['form'].has_error('avatar'))
                 self.assertContains(response, 'value="Pupkin"')
+
+
+@override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
+class SidebarCacheTests(TestCase):
+    """Правая колонка: кеш, при промахе — БД; таски пересчитывают кеш."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user('pupkin', 'pupkin@example.com', 'password')
+        Profile.objects.create(user=cls.user, nickname='V. Pupkin')
+        fresh = Tag.objects.create(name='fresh')
+        old = Tag.objects.create(name='old')
+        for i in range(2):
+            Question.objects.create(title=f'Fresh {i}', text='Text', author=cls.user).tags.add(fresh)
+        for i in range(3):   # старых вопросов больше, но они старше 3 месяцев
+            Question.objects.create(title=f'Old {i}', text='Text', author=cls.user,
+                                    created_at=timezone.now() - timedelta(days=100)).tags.add(old)
+        question = Question.objects.create(title='Q', text='Text', author=cls.user)
+        Answer.objects.create(question=question, author=cls.user, text='Answer', rating=5)
+
+    def setUp(self):
+        cache.clear()
+
+    def test_popular_tags_for_three_months(self):
+        self.assertEqual(sidebar.get_popular_tags(), [{'name': 'fresh', 'questions_count': 2}])
+
+    def test_cache_and_fallback(self):
+        self.assertIsNone(cache.get(sidebar.POPULAR_TAGS_KEY))
+        self.assertContains(self.client.get(reverse('index')), 'V. Pupkin')    # кеша нет — посчитали из БД
+        self.assertEqual(cache.get(sidebar.BEST_MEMBERS_KEY), [{'id': self.user.id, 'name': 'V. Pupkin'}])
+        self.assertIsNotNone(cache.get(sidebar.POPULAR_TAGS_KEY))
+        with self.assertNumQueries(0):   # теперь берём из кеша, в БД не ходим
+            sidebar.get_popular_tags()
+            sidebar.get_best_members()
+        cache.set(sidebar.POPULAR_TAGS_KEY, [{'name': 'from-cache', 'questions_count': 1}])
+        self.assertContains(self.client.get(reverse('index')), 'from-cache')
+
+    def test_tasks_refresh_cache(self):
+        cache.set(sidebar.POPULAR_TAGS_KEY, [])
+        cache.set(sidebar.BEST_MEMBERS_KEY, [])
+        self.assertEqual(tasks.refresh_popular_tags.delay().get(), 1)   # в тестах таски выполняются сразу
+        self.assertEqual(tasks.refresh_best_members.delay().get(), 1)
+        self.assertEqual(cache.get(sidebar.POPULAR_TAGS_KEY), [{'name': 'fresh', 'questions_count': 2}])
+        self.assertEqual(cache.get(sidebar.BEST_MEMBERS_KEY), [{'id': self.user.id, 'name': 'V. Pupkin'}])
+
+
+class BestMembersAndTagsTests(TestCase):
+    def make_user(self, name):
+        user = User.objects.create_user(name, f'{name}@example.com', 'password')
+        Profile.objects.create(user=user, nickname=name.capitalize())
+        return user
+
+    def test_best_merges_questions_and_answers_without_repeats(self):
+        both, answerer, asker, old = (self.make_user(name) for name in ('both', 'answerer', 'asker', 'old'))
+        question = Question.objects.create(title='Q1', text='Text', author=both, rating=5)
+        Answer.objects.create(question=question, author=both, text='A1', rating=3)   # второй раз тот же автор
+        Answer.objects.create(question=question, author=answerer, text='A2', rating=7)
+        Question.objects.create(title='Q2', text='Text', author=asker, rating=1)
+        # самый высокий рейтинг, но старше недели — не попадает
+        Question.objects.create(title='Q3', text='Text', author=old, rating=100,
+                                created_at=timezone.now() - timedelta(days=8))
+        best = Profile.objects.best()
+        self.assertEqual([profile.user.username for profile in best], ['answerer', 'both', 'asker'])
+
+    def test_best_limit(self):
+        for i in range(12):
+            Question.objects.create(title=f'Q{i}', text='Text', author=self.make_user(f'user{i}'), rating=i)
+        best = Profile.objects.best()
+        self.assertEqual(len(best), 10)
+        self.assertEqual(best[0].user.username, 'user11')
+
+    def test_popular_tags_limit(self):
+        user = self.make_user('pupkin')
+        for i in range(12):
+            tag = Tag.objects.create(name=f'tag{i:02}')
+            for j in range(i + 1):   # у tag11 — 12 вопросов, у tag00 — 1
+                Question.objects.create(title=f'Q{i}-{j}', text='Text', author=user).tags.add(tag)
+        names = [tag.name for tag in Tag.objects.popular()]
+        self.assertEqual(len(names), 10)
+        self.assertEqual(names[0], 'tag11')
+        self.assertNotIn('tag00', names)
+        self.assertNotIn('tag01', names)

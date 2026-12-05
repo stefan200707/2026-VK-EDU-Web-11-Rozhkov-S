@@ -1,0 +1,20 @@
+{
+  "client": {
+    "allowed_origins": [
+      "http://127.0.0.1:8000",
+      "http://localhost:8000"
+    ]
+  },
+  "admin": {
+    "enabled": true
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "question",
+        "allow_subscribe_for_client": true,
+        "allow_subscribe_for_anonymous": true
+      }
+    ]
+  }
+}

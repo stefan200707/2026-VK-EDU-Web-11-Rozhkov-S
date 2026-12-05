@@ -1,9 +1,10 @@
+# все порты опубликованы только на 127.0.0.1, из локальной сети сервисы недоступны
 services:
   db:
     image: postgres:16
     env_file: .env.docker      # POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
     ports:
-      - "5433:5432"            # 5433 на хосте, чтобы не мешать локальному PostgreSQL
+      - "127.0.0.1:5433:5432"  # 5433 на хосте, чтобы не мешать локальному PostgreSQL
     volumes:
       - pgdata:/var/lib/postgresql/data   # данные базы не теряются при пересоздании контейнера
     healthcheck:
@@ -12,17 +13,71 @@ services:
       timeout: 5s
       retries: 10
 
+  # кеш Django (DB 0), брокер Celery (DB 1), расписание redbeat и результаты тасок (DB 2)
+  redis:
+    image: redis:7.4
+    ports:
+      - "127.0.0.1:6379:6379"  # чтобы Django, запущенный локально в venv, тоже мог подключиться
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   web:
     build: .
     env_file: .env.docker
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy   # ждём, пока база начнёт принимать подключения
+      redis:
+        condition: service_healthy
     volumes:
       - .:/app                 # код проекта: правки на хосте видны в контейнере
       - ./media:/app/media     # загруженные файлы не теряются при пересборке
+
+  # выполняет таски: пересчёт кеша правой колонки, публикация в Centrifugo, письма
+  celery:
+    build: .
+    command: celery -A application worker -l INFO
+    env_file: .env.docker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - .:/app
+
+  # по расписанию из settings.CELERY_BEAT_SCHEDULE кладёт таски в очередь (сам их не выполняет)
+  celerybeat:
+    build: .
+    command: celery -A application beat -l INFO
+    env_file: .env.docker
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - .:/app
+
+  # WebSocket-сервер: браузеры подключаются к нему, бэкенд публикует через HTTP API
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.4
+    command: centrifugo -c config.json
+    env_file: .env.docker      # секреты: CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY, CENTRIFUGO_HTTP_API_KEY и др.
+    ports:
+      - "127.0.0.1:8005:8000"  # 8000 на хосте занят Django
+    volumes:
+      - ./centrifugo/config.json:/centrifugo/config.json:ro
+
+  # SMTP-сервер для разработки: принимает письма на 1025 и показывает их в веб-интерфейсе на 1080
+  maildev:
+    image: maildev/maildev:3.0.0
+    ports:
+      - "127.0.0.1:1080:1080"
+      - "127.0.0.1:1025:1025"
 
 volumes:
   pgdata:

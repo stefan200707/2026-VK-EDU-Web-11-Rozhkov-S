@@ -54,6 +54,21 @@ input[type="search"] {
     max-width: 520px;   /* но не шире 520px */
 }
 
+/* обёртка поля поиска: относительно неё позиционируется выпадающий список подсказок */
+.search-box {
+    position: relative;
+    flex: 1;
+    display: flex;
+    min-width: 0;
+}
+
+.search-suggestions {
+    top: 100%;
+    left: 0;
+    width: 100%;
+    margin-top: 4px;
+}
+
 .header-search .btn {
     box-shadow: 3px 3px black;
     display: flex;

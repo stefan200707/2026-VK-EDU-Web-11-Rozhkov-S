@@ -2,8 +2,13 @@
     <div class="container top-inner">
         <h1 class="logo"><a href="{% url 'index' %}">AskPupkin</a></h1>
 
-        <form class="header-search" role="search" method="get" action="{% url 'index' %}">
-            <input type="search" name="q" placeholder="Search" aria-label="Search" maxlength="100">
+        <form class="header-search" role="search" method="get" action="{% url 'search' %}">
+            {# подсказки приходят из search_suggest по мере ввода (search.js), список — Bootstrap dropdown-menu #}
+            <div class="search-box">
+                <input type="search" name="q" placeholder="Search" aria-label="Search" maxlength="100" autocomplete="off"
+                       value="{{ query|default:'' }}" aria-controls="search-suggestions">
+                <ul class="dropdown-menu search-suggestions" id="search-suggestions" data-url="{% url 'search_suggest' %}"></ul>
+            </div>
             {% if user.is_authenticated %}
             <a href="{% url 'ask' %}" class="btn btn-success">ASK!</a>
             {% else %}

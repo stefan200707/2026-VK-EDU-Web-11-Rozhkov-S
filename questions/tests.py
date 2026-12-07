@@ -1,9 +1,13 @@
 import re
 from io import StringIO
+from unittest import mock
 
+import jwt
+from django.conf import settings
 from django.contrib.auth.models import User
+from django.core import mail
 from django.core.management import call_command
-from django.test import Client, RequestFactory, SimpleTestCase, TestCase
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from core.models import Profile
@@ -170,12 +174,16 @@ class AskAndAnswerTests(TestCase):
         self.assertContains(response, 'value="New question"')
         self.assertFalse(Question.objects.filter(title='New question').exists())
 
-    def test_answer_redirects_to_last_page_with_anchor(self):
+    def test_answer_redirects_to_first_page_with_anchor(self):
         for i in range(5):
             Answer.objects.create(question=self.question, author=self.user, text=f'Answer {i}')
         response = self.client.post(self.question.get_absolute_url(), {'text': 'My new long answer'})
         answer = Answer.objects.get(text='My new long answer')
-        self.assertRedirects(response, f'{self.question.get_absolute_url()}?page=2#answer-{answer.id}')
+        # новые ответы сверху, поэтому новый ответ на первой странице
+        self.assertRedirects(response, f'{self.question.get_absolute_url()}?page=1#answer-{answer.id}')
+        # а самый старый ответ уехал на вторую
+        oldest = Answer.objects.get(text='Answer 0')
+        self.assertTrue(oldest.get_absolute_url().endswith(f'?page=2#answer-{oldest.id}'))
         self.question.refresh_from_db()
         self.assertEqual(self.question.answers_count, 1)   # счётчик увеличился с 0 через F()
 
@@ -257,3 +265,118 @@ class FillDbTests(TestCase):
         question = Question.objects.order_by('?').first()
         self.assertEqual(question.answers_count, question.answers.count())
         self.assertEqual(question.rating, sum(question.likes.values_list('value', flat=True)))
+
+
+@override_settings(CENTRIFUGO_HMAC_SECRET='test-secret-key-for-centrifugo-tokens')
+class NewAnswerTasksTests(TestCase):
+    """Новый ответ: публикация в Centrifugo и письмо автору вопроса."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.author = User.objects.create_user('author', 'author@example.com', 'password')
+        cls.other = User.objects.create_user('other', 'other@example.com', 'password')
+        Profile.objects.create(user=cls.other, nickname='Other')
+        cls.question = Question.objects.create(title='Moon park question', text='Text', author=cls.author)
+
+    @mock.patch('questions.tasks.publish')
+    def test_answer_starts_both_tasks_after_commit(self, publish):
+        self.client.force_login(self.other)
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            self.client.post(self.question.get_absolute_url(), {'text': 'My new long answer'})
+        self.assertEqual(len(callbacks), 2)
+        answer = Answer.objects.get(text='My new long answer')
+        publish.assert_called_once_with(f'question:{self.question.id}', {
+            'id': answer.id, 'question_id': self.question.id, 'author': 'Other',
+            'card_url': reverse('answer_card', args=[answer.id]),
+        }, idempotency_key=f'answer-{answer.id}')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['author@example.com'])
+        self.assertIn('Moon park question', mail.outbox[0].subject)
+        self.assertIn(f'{settings.SITE_URL}{self.question.get_absolute_url()}?page=1#answer-{answer.id}',
+                      mail.outbox[0].body)
+
+    @mock.patch('questions.tasks.publish')
+    def test_no_email_for_own_question(self, publish):
+        self.client.force_login(self.author)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(self.question.get_absolute_url(), {'text': 'Answer to myself'})
+        self.assertTrue(publish.called)   # в Centrifugo публикуем всё равно
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_answer_card(self):
+        answer = Answer.objects.create(question=self.question, author=self.other, text='Card answer')
+        response = self.client.get(reverse('answer_card', args=[answer.id]))
+        self.assertContains(response, f'id="answer-{answer.id}"')
+        self.assertContains(response, 'Card answer')
+        self.assertEqual(self.client.get(reverse('answer_card', args=[999999])).status_code, 404)
+
+    @override_settings(CENTRIFUGO_HMAC_SECRET='')
+    def test_without_centrifugo_secret(self):
+        # без секрета страница работает без real-time, токен-эндпоинт отвечает 503
+        response = self.client.get(self.question.get_absolute_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-token=""')
+        response = self.client.get(reverse('centrifugo_token'))
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('error', response.json())
+
+    @mock.patch('questions.centrifugo.cent.Client')
+    def test_publish_with_idempotency_key(self, client_class):
+        answer = Answer.objects.create(question=self.question, author=self.other, text='Some answer')
+        from .tasks import publish_new_answer
+        publish_new_answer.delay(answer.id)
+        client = client_class.return_value.__enter__.return_value
+        client.publish.assert_called_once_with(channel=f'question:{self.question.id}', data=answer.as_json(),
+                                               idempotency_key=f'answer-{answer.id}')
+
+    def test_connection_token(self):
+        response = self.client.get(self.question.get_absolute_url())
+        self.assertContains(response, f'data-channel="question:{self.question.id}"')
+        # аноним получает токен с пустым sub, вошедший — со своим id
+        token = self.client.get(reverse('centrifugo_token')).json()['token']
+        payload = jwt.decode(token, 'test-secret-key-for-centrifugo-tokens', algorithms=['HS256'])
+        self.assertEqual(payload['sub'], '')
+        self.client.force_login(self.other)
+        token = self.client.get(reverse('centrifugo_token')).json()['token']
+        payload = jwt.decode(token, 'test-secret-key-for-centrifugo-tokens', algorithms=['HS256'])
+        self.assertEqual(payload['sub'], str(self.other.id))
+        self.assertIn('exp', payload)
+
+
+class SearchTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        user = User.objects.create_user('pupkin', 'pupkin@example.com', 'password')
+        cls.python = Question.objects.create(title='How to learn Python quickly?', text='Some text', author=user)
+        cls.moon = Question.objects.create(title='Moon park', text='Building parks on the moon with python', author=user)
+        cls.russian = Question.objects.create(title='Как построить парк на Луне?', text='Нужны деревья', author=user)
+
+    def test_search_title_and_text(self):
+        self.assertEqual(list(Question.objects.search('python')), [self.python, self.moon])   # в заголовке выше
+        self.assertEqual(list(Question.objects.search('pyth')), [self.python, self.moon])     # префикс
+        self.assertEqual(list(Question.objects.search('moon parks')), [self.moon])
+        self.assertEqual(list(Question.objects.search('деревьев')), [self.russian])           # морфология
+        self.assertEqual(list(Question.objects.search('nothing-like-this')), [])
+        self.assertEqual(list(Question.objects.search("& | ! :* ' ")), [])                   # спецсимволы tsquery
+
+    def test_prefix_only_for_last_word(self):
+        self.assertEqual(list(Question.objects.search('learn pyth')), [self.python])
+        self.assertEqual(list(Question.objects.search('pyth learn')), [])   # «pyth» не последнее — ищется целиком
+
+    def test_one_letter_words_are_ignored(self):
+        self.assertEqual(list(Question.objects.search('a python')), list(Question.objects.search('python')))
+        self.assertEqual(list(Question.objects.search('x y z')), [])
+        self.assertEqual(self.client.get(reverse('search_suggest'), {'q': 'x y z'}).json(), {'results': []})
+
+    def test_suggest(self):
+        # подсказки — самые новые подходящие вопросы, без ранжирования
+        response = self.client.get(reverse('search_suggest'), {'q': 'pyth'})
+        self.assertEqual(response.json()['results'], [
+            {'title': 'Moon park', 'url': self.moon.get_absolute_url()},
+            {'title': 'How to learn Python quickly?', 'url': self.python.get_absolute_url()},
+        ])
+        self.assertEqual(self.client.get(reverse('search_suggest'), {'q': 'py'}).json(), {'results': []})
+
+    def test_search_page(self):
+        self.assertContains(self.client.get(reverse('search'), {'q': 'moon'}), 'Moon park')
+        self.assertContains(self.client.get(reverse('search'), {'q': 'zzzzzz'}), 'Ничего не найдено')

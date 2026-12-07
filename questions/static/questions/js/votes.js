@@ -61,39 +61,44 @@ async function postData(url, data) {
     return null;
 }
 
-for (const button of document.querySelectorAll('.likes .like-btn[data-type]')) {
-    button.addEventListener('click', async () => {
-        const widget = button.closest('.likes');
-        const data = await postData(widget.dataset.url, {id: widget.dataset.id, type: button.dataset.type});
-        if (!data) {
-            return;
-        }
-        widget.querySelector('.likes-count').innerText = data.rating;
-        // поставленная оценка подсвечена и недоступна, другую можно выбрать
-        for (const other of widget.querySelectorAll('.like-btn')) {
-            const active = other === button;
-            other.classList.toggle('active', active);
-            other.disabled = active;
-            other.setAttribute('aria-pressed', active);
-        }
-    });
+// обработчики на кнопки внутри root: при загрузке — вся страница, из realtime.js — новая карточка ответа
+function initVotes(root) {
+    for (const button of root.querySelectorAll('.likes .like-btn[data-type]')) {
+        button.addEventListener('click', async () => {
+            const widget = button.closest('.likes');
+            const data = await postData(widget.dataset.url, {id: widget.dataset.id, type: button.dataset.type});
+            if (!data) {
+                return;
+            }
+            widget.querySelector('.likes-count').innerText = data.rating;
+            // поставленная оценка подсвечена и недоступна, другую можно выбрать
+            for (const other of widget.querySelectorAll('.like-btn')) {
+                const active = other === button;
+                other.classList.toggle('active', active);
+                other.disabled = active;
+                other.setAttribute('aria-pressed', active);
+            }
+        });
+    }
+
+    for (const checkbox of root.querySelectorAll('.correct-checkbox')) {
+        checkbox.addEventListener('change', async () => {
+            const wanted = checkbox.checked;
+            checkbox.checked = !wanted;  // до ответа сервера оставляем как было
+            const data = await postData(checkbox.dataset.url, {
+                question_id: checkbox.dataset.questionId,
+                answer_id: checkbox.dataset.answerId,
+            });
+            if (!data) {
+                return;
+            }
+            // правильный ответ у вопроса один: с остальных отметку снимаем
+            for (const other of document.querySelectorAll('.correct-checkbox')) {
+                other.checked = false;
+            }
+            checkbox.checked = data.is_correct;
+        });
+    }
 }
 
-for (const checkbox of document.querySelectorAll('.correct-checkbox')) {
-    checkbox.addEventListener('change', async () => {
-        const wanted = checkbox.checked;
-        checkbox.checked = !wanted;  // до ответа сервера оставляем как было
-        const data = await postData(checkbox.dataset.url, {
-            question_id: checkbox.dataset.questionId,
-            answer_id: checkbox.dataset.answerId,
-        });
-        if (!data) {
-            return;
-        }
-        // правильный ответ у вопроса один: с остальных отметку снимаем
-        for (const other of document.querySelectorAll('.correct-checkbox')) {
-            other.checked = false;
-        }
-        checkbox.checked = data.is_correct;
-    });
-}
+initVotes(document);

@@ -1,0 +1,19 @@
+{% extends 'core/base.html' %}
+
+{% block title %}Поиск: {{ query }} — AskPupkin{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-baseline gap-3 mb-3">
+    <h2>Search: {{ query }}</h2>
+    <a href="{% url 'index' %}">New Questions</a>
+</div>
+{% if query|length < min_length %}
+    <p class="text-muted">Введите хотя бы {{ min_length }} символа</p>
+{% else %}
+    {% for question in questions %}
+        {% include 'questions/includes/question_card.html' %}
+    {% empty %}
+        <p class="text-muted">Ничего не найдено</p>
+    {% endfor %}
+{% endif %}
+{% endblock %}

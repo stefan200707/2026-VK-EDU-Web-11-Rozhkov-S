@@ -7,6 +7,7 @@ from django.db.models import F
 from core.forms import BootstrapFormMixin
 
 from .models import Answer, Question, Tag
+from .tasks import publish_new_answer, send_new_answer_email
 
 MAX_TAGS = 3
 TAG_RE = re.compile(r'^[\w+#.-]+$')
@@ -90,6 +91,9 @@ class AnswerForm(BootstrapFormMixin, forms.ModelForm):
         with transaction.atomic():
             answer.save()
             Question.objects.filter(pk=self.question.pk).update(answers_count=F('answers_count') + 1)
+            # таски ставим после коммита, иначе воркер может не найти ответ; robust=True — сбой Redis не даст 500
+            transaction.on_commit(lambda: publish_new_answer.delay(answer.id), robust=True)
+            transaction.on_commit(lambda: send_new_answer_email.delay(answer.id), robust=True)
         return answer
 
 

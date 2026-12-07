@@ -3,7 +3,7 @@
         <h3>Popular Tags</h3>
         <div class="tag-cloud">
             {% for tag in popular_tags %}
-            <a class="tag {% cycle 'tag-big tag-red' 'tag-green' '' 'tag-small' 'tag-yellow' 'tag-red' '' 'tag-small' %}" href="{{ tag.get_absolute_url }}">{{ tag.name }}</a>
+            <a class="tag {% cycle 'tag-big tag-red' 'tag-green' '' 'tag-small' 'tag-yellow' 'tag-red' '' 'tag-small' %}" href="{% url 'tag' tag.name %}" title="{{ tag.questions_count }} questions in 3 months">{{ tag.name }}</a>
             {% empty %}
             <p class="text-muted">Пока нет ни одного тега</p>
             {% endfor %}
@@ -14,7 +14,7 @@
         <h3>Best Members</h3>
         <ul class="list-unstyled">
             {% for member in best_members %}
-            <li><a href="{% url 'profile' %}">{{ member }}</a></li>
+            <li><a href="{% url 'profile' %}">{{ member.name }}</a></li>
             {% empty %}
             <li class="text-muted">Пока нет лучших участников</li>
             {% endfor %}

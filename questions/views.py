@@ -1,15 +1,21 @@
 from functools import wraps
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
+from .centrifugo import connection_token, question_channel
 from .forms import AnswerForm, AnswerVoteForm, CorrectAnswerForm, QuestionForm, QuestionVoteForm
 from .models import ANSWERS_PER_PAGE, Answer, Question, Tag
 from .utils import paginate
+
+SEARCH_MIN_LENGTH = 3        # короче — слишком много совпадений, подсказки бесполезны
+SUGGESTIONS_LIMIT = 10
+SEARCH_RESULTS_LIMIT = 20
 
 
 def questions_page(request, questions, template, context=None):
@@ -46,7 +52,56 @@ def question(request, question_id):
     page = paginate(Answer.objects.for_question(question), request, per_page=ANSWERS_PER_PAGE)
     Question.objects.mark_votes([question], request.user)
     Answer.objects.mark_votes(list(page), request.user)
-    return render(request, 'questions/question.html', {'question': question, 'page': page, 'form': form})
+    # для подключения к Centrifugo: адрес WebSocket, connection-токен и канал этого вопроса (realtime.js)
+    centrifugo = {
+        'url': settings.CENTRIFUGO_WS_URL,
+        'token': connection_token(request.user),
+        'channel': question_channel(question.id),
+    }
+    return render(request, 'questions/question.html',
+                  {'question': question, 'page': page, 'form': form, 'centrifugo': centrifugo})
+
+
+@require_GET
+def answer_card(request, answer_id):
+    """HTML одной карточки ответа для realtime.js — тот же шаблон, что на странице вопроса."""
+    answer = get_object_or_404(Answer.objects.select_related('author__profile', 'question'), pk=answer_id)
+    Answer.objects.mark_votes([answer], request.user)
+    return render(request, 'questions/includes/answer_card.html', {'answer': answer, 'question': answer.question})
+
+
+@require_GET
+def centrifugo_token(request):
+    # новый connection-токен, когда старый истёк: centrifuge-js сам вызывает getToken
+    token = connection_token(request.user)
+    if not token:
+        # секрет Centrifugo не настроен: real-time выключен, но это не ошибка сервера
+        return JsonResponse({'error': 'Centrifugo не настроен'}, status=503)
+    return JsonResponse({'token': token})
+
+
+@require_GET
+def search(request):
+    """Страница результатов: по Enter в строке поиска."""
+    query = request.GET.get('q', '').strip()
+    questions = []
+    if len(query) >= SEARCH_MIN_LENGTH:
+        questions = list(Question.objects.search(query).select_related('author__profile')
+                         .prefetch_related('tags')[:SEARCH_RESULTS_LIMIT])
+        Question.objects.mark_votes(questions, request.user)
+    return render(request, 'questions/search.html', {'query': query, 'questions': questions,
+                                                     'min_length': SEARCH_MIN_LENGTH})
+
+
+@require_GET
+def search_suggest(request):
+    """Подсказки для выпадающего списка под строкой поиска (search.js): JSON с заголовками и ссылками."""
+    query = request.GET.get('q', '').strip()
+    results = []
+    if len(query) >= SEARCH_MIN_LENGTH:
+        for row in Question.objects.suggest(query).values('id', 'title')[:SUGGESTIONS_LIMIT]:
+            results.append({'title': row['title'], 'url': reverse('question', args=[row['id']])})
+    return JsonResponse({'results': results})
 
 
 @login_required

@@ -1,0 +1,4 @@
+замер 4 (cookie sessionid): X-Cache-Status: BYPASS
+замер 5 (гость):           X-Cache-Status: HIT
+после замера 4: X-Cache-Status: BYPASS
+после замера 5: X-Cache-Status: HIT
